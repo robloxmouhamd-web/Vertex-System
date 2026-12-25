@@ -1,10 +1,26 @@
+
 const {
   SlashCommandBuilder,
-  PermissionFlagsBits
+  PermissionFlagsBits,
+  ActionRowBuilder,
+  StringSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle
 } = require('discord.js');
 
-const { warn } = require('../systems/warnings');
+const {
+  warn,
+  createTimeoutRequest
+} = require('../systems/warnings');
+
 const { logAction } = require('../systems/actionLogs');
+
+const DURATIONS = [
+  { label: '10 دقائق', value: '600000' },
+  { label: 'ساعة واحدة', value: '3600000' },
+  { label: '6 ساعات', value: '21600000' },
+  { label: 'يوم واحد', value: '86400000' }
+];
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -23,16 +39,13 @@ module.exports = {
     ),
 
   async execute(interaction) {
-    const trusted = (
-      process.env.TRUSTED_ADMIN_IDS || ''
-    ).split(',').map(id => id.trim());
+    const trusted = (process.env.TRUSTED_ADMIN_IDS || '')
+      .split(',').map(id => id.trim()).filter(Boolean);
 
     const allowed =
       interaction.guild.ownerId === interaction.user.id ||
       trusted.includes(interaction.user.id) ||
-      interaction.memberPermissions.has(
-        PermissionFlagsBits.ModerateMembers
-      );
+      interaction.memberPermissions.has(PermissionFlagsBits.ModerateMembers);
 
     if (!allowed) {
       return interaction.reply({
@@ -44,9 +57,10 @@ module.exports = {
     const user = interaction.options.getUser('user');
     const reason = interaction.options.getString('reason');
 
-    if (user.bot || user.id === interaction.user.id) {
+    if (user.bot || user.id === interaction.user.id ||
+        user.id === interaction.guild.ownerId) {
       return interaction.reply({
-        content: 'لا يمكنك تحذير نفسك أو البوتات.',
+        content: 'لا يمكنك تحذير هذا العضو.',
         ephemeral: true
       });
     }
@@ -60,10 +74,9 @@ module.exports = {
       });
     }
 
-    if (user.id === interaction.guild.ownerId ||
-        user.id === interaction.client.user.id) {
+    if (!member.manageable) {
       return interaction.reply({
-        content: 'لا يمكن تحذير هذا العضو.',
+        content: 'لا أستطيع إدارة هذا العضو بسبب ترتيب الرتب.',
         ephemeral: true
       });
     }
@@ -75,10 +88,57 @@ module.exports = {
       reason
     );
 
+    if (result.needsConfirmation) {
+      const requestId = createTimeoutRequest(
+        interaction.guildId,
+        user.id,
+        interaction.user.id,
+        result.id,
+        reason
+      );
+
+      const select = new StringSelectMenuBuilder()
+        .setCustomId(`vertex_duration_${requestId}`)
+        .setPlaceholder('اختر مدة العقوبة')
+        .addOptions(
+          DURATIONS.map(item => ({
+            label: item.label,
+            value: item.value
+          }))
+        );
+
+      const row = new ActionRowBuilder().addComponents(select);
+
+      await interaction.reply({
+        content:
+          `⚠️ هذا هو التحذير الثالث لـ ${user}.\n` +
+          `السبب: ${reason}\n` +
+          'اختر مدة العقوبة. لن تُنفّذ حتى تضغط تأكيد.',
+        components: [row],
+        ephemeral: true
+      });
+
+      await logAction(interaction.guild, {
+        action: 'Third Warning Pending',
+        actor: interaction.user,
+        target: user,
+        reason,
+        status: 'بانتظار التأكيد'
+      });
+
+      return;
+    }
+
     await interaction.reply({
-      content: `⚠️ تم تسجيل التحذير.\nالعضو: ${user}\nالسبب: ${reason}\nعدد التحذيرات: ${result.count}`,
+      content:
+        `⚠️ تم تسجيل التحذير رقم ${result.count}.\n` +
+        `العضو: ${user}\nالسبب: ${reason}`,
       ephemeral: true
     });
+
+    await user.send(
+      `تم تحذيرك في سيرفر ${interaction.guild.name}.\nالسبب: ${reason}`
+    ).catch(() => {});
 
     await logAction(interaction.guild, {
       action: 'Warn',
@@ -89,3 +149,4 @@ module.exports = {
     });
   }
 };
+
