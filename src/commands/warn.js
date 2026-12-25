@@ -3,14 +3,13 @@ const {
   SlashCommandBuilder,
   PermissionFlagsBits,
   ActionRowBuilder,
-  StringSelectMenuBuilder,
-  ButtonBuilder,
-  ButtonStyle
+  StringSelectMenuBuilder
 } = require('discord.js');
 
 const {
   warn,
-  createTimeoutRequest
+  createTimeoutRequest,
+  syncWarningRoles
 } = require('../systems/warnings');
 
 const { logAction } = require('../systems/actionLogs');
@@ -67,86 +66,87 @@ module.exports = {
 
     const member = await interaction.guild.members.fetch(user.id).catch(() => null);
 
-    if (!member) {
+    if (!member || !member.manageable) {
       return interaction.reply({
-        content: 'هذا العضو غير موجود في السيرفر.',
+        content: 'تعذر إدارة هذا العضو. تحقق من ترتيب الرتب.',
         ephemeral: true
       });
     }
 
-    if (!member.manageable) {
-      return interaction.reply({
-        content: 'لا أستطيع إدارة هذا العضو بسبب ترتيب الرتب.',
-        ephemeral: true
-      });
-    }
+    await interaction.deferReply({ ephemeral: true });
 
-    const result = warn(
-      interaction.guildId,
-      user.id,
-      interaction.user.id,
-      reason
-    );
-
-    if (result.needsConfirmation) {
-      const requestId = createTimeoutRequest(
+    try {
+      const result = warn(
         interaction.guildId,
         user.id,
         interaction.user.id,
-        result.id,
         reason
       );
 
-      const select = new StringSelectMenuBuilder()
-        .setCustomId(`vertex_duration_${requestId}`)
-        .setPlaceholder('اختر مدة العقوبة')
-        .addOptions(
-          DURATIONS.map(item => ({
-            label: item.label,
-            value: item.value
-          }))
+      if (result.needsConfirmation) {
+        const requestId = createTimeoutRequest(
+          interaction.guildId,
+          user.id,
+          interaction.user.id,
+          result.id,
+          reason
         );
 
-      const row = new ActionRowBuilder().addComponents(select);
+        const select = new StringSelectMenuBuilder()
+          .setCustomId(`vertex_duration_${requestId}`)
+          .setPlaceholder('اختر مدة العقوبة')
+          .addOptions(
+            DURATIONS.map(item => ({
+              label: item.label,
+              value: item.value
+            }))
+          );
 
-      await interaction.reply({
-        content:
-          `⚠️ هذا هو التحذير الثالث لـ ${user}.\n` +
-          `السبب: ${reason}\n` +
-          'اختر مدة العقوبة. لن تُنفّذ حتى تضغط تأكيد.',
-        components: [row],
-        ephemeral: true
-      });
+        const row = new ActionRowBuilder().addComponents(select);
+
+        await interaction.editReply({
+          content:
+            `⚠️ هذا هو التحذير الثالث لـ ${user}.\n` +
+            `السبب: ${reason}\n` +
+            'اختر مدة العقوبة. لن تُنفّذ حتى تضغط تأكيد.',
+          components: [row]
+        });
+
+        await logAction(interaction.guild, {
+          action: 'Third Warning Pending',
+          actor: interaction.user,
+          target: user,
+          reason,
+          status: 'بانتظار التأكيد'
+        });
+
+        return;
+      }
+
+      await syncWarningRoles(interaction.guild, user.id);
+
+      await user.send(
+        `تم تحذيرك في سيرفر ${interaction.guild.name}.\nالسبب: ${reason}\nرقم التحذير: ${result.count}`
+      ).catch(() => {});
+
+      await interaction.editReply(
+        `⚠️ تم تسجيل التحذير رقم ${result.count}.\nالعضو: ${user}\nالسبب: ${reason}`
+      );
 
       await logAction(interaction.guild, {
-        action: 'Third Warning Pending',
+        action: 'Warn',
         actor: interaction.user,
         target: user,
         reason,
-        status: 'بانتظار التأكيد'
+        details: `Warning ID: ${result.id}`
       });
 
-      return;
+    } catch (error) {
+      console.error('Warn command error:', error);
+
+      await interaction.editReply(
+        'تعذر إكمال التحذير أو تحديث الرتب. راجع سجل Render.'
+      );
     }
-
-    await interaction.reply({
-      content:
-        `⚠️ تم تسجيل التحذير رقم ${result.count}.\n` +
-        `العضو: ${user}\nالسبب: ${reason}`,
-      ephemeral: true
-    });
-
-    await user.send(
-      `تم تحذيرك في سيرفر ${interaction.guild.name}.\nالسبب: ${reason}`
-    ).catch(() => {});
-
-    await logAction(interaction.guild, {
-      action: 'Warn',
-      actor: interaction.user,
-      target: user,
-      reason,
-      details: `Warning ID: ${result.id}`
-    });
   }
 };
-
