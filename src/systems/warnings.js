@@ -1,4 +1,5 @@
 
+
 const db = require('../database/database');
 
 const addWarning = db.prepare(`
@@ -32,34 +33,8 @@ const clearWarnings = db.prepare(`
   WHERE guild_id = ? AND user_id = ?
 `);
 
-const createPendingTimeout = db.prepare(`
-  INSERT INTO pending_timeouts (
-    guild_id, user_id, moderator_id, warning_id,
-    reason, created_at, status
-  )
-  VALUES (?, ?, ?, ?, ?, ?, 'pending')
-`);
-
-const getPendingTimeout = db.prepare(`
-  SELECT *
-  FROM pending_timeouts
-  WHERE id = ? AND status = 'pending'
-`);
-
-const updatePendingTimeout = db.prepare(`
-  UPDATE pending_timeouts
-  SET duration = ?
-  WHERE id = ? AND status = 'pending'
-`);
-
-const finishPendingTimeout = db.prepare(`
-  UPDATE pending_timeouts
-  SET status = ?
-  WHERE id = ? AND status = 'pending'
-`);
-
 function warn(guildId, userId, moderatorId, reason) {
-  const currentCount = getActiveWarnings.all(guildId, userId).length;
+  const count = getActiveWarnings.all(guildId, userId).length;
 
   const result = addWarning.run(
     guildId,
@@ -67,13 +42,13 @@ function warn(guildId, userId, moderatorId, reason) {
     moderatorId,
     reason,
     Date.now(),
-    currentCount >= 2 ? 'pending' : 'active'
+    count >= 2 ? 'pending' : 'active'
   );
 
   return {
     id: Number(result.lastInsertRowid),
-    count: currentCount + 1,
-    needsConfirmation: currentCount >= 2
+    count: count + 1,
+    needsConfirmation: count >= 2
   };
 }
 
@@ -94,28 +69,41 @@ function clearUserWarnings(guildId, userId) {
 }
 
 function createTimeoutRequest(guildId, userId, moderatorId, warningId, reason) {
-  const result = createPendingTimeout.run(
-    guildId,
-    userId,
-    moderatorId,
-    warningId,
-    reason,
-    Date.now()
+  const result = db.prepare(`
+    INSERT INTO pending_timeouts (
+      guild_id, user_id, moderator_id, warning_id,
+      reason, created_at, status
+    )
+    VALUES (?, ?, ?, ?, ?, ?, 'pending')
+  `).run(
+    guildId, userId, moderatorId, warningId, reason, Date.now()
   );
 
   return Number(result.lastInsertRowid);
 }
 
 function getTimeoutRequest(id) {
-  return getPendingTimeout.get(id);
+  return db.prepare(`
+    SELECT *
+    FROM pending_timeouts
+    WHERE id = ? AND status = 'pending'
+  `).get(id);
 }
 
 function setTimeoutDuration(id, duration) {
-  return updatePendingTimeout.run(duration, id);
+  return db.prepare(`
+    UPDATE pending_timeouts
+    SET duration = ?
+    WHERE id = ? AND status = 'pending'
+  `).run(duration, id);
 }
 
 function finishTimeoutRequest(id, status) {
-  return finishPendingTimeout.run(status, id);
+  return db.prepare(`
+    UPDATE pending_timeouts
+    SET status = ?
+    WHERE id = ? AND status = 'pending'
+  `).run(status, id);
 }
 
 function activateWarning(guildId, userId, warningId) {
@@ -124,6 +112,40 @@ function activateWarning(guildId, userId, warningId) {
     SET status = 'active'
     WHERE guild_id = ? AND user_id = ? AND id = ? AND status = 'pending'
   `).run(guildId, userId, warningId);
+}
+
+// مزامنة رتب التحذيرات مع عدد التحذيرات الفعالة
+async function syncWarningRoles(guild, userId) {
+  const settings = db.prepare(`
+    SELECT warn1_role_id, warn2_role_id, warn3_role_id
+    FROM settings
+    WHERE guild_id = ?
+  `).get(guild.id);
+
+  if (!settings) return;
+
+  const member = await guild.members.fetch(userId).catch(() => null);
+  if (!member) return;
+
+  const count = getWarningCount(guild.id, userId);
+
+  const roleIds = [
+    settings.warn1_role_id,
+    settings.warn2_role_id,
+    settings.warn3_role_id
+  ].filter(Boolean);
+
+  const rolesToRemove = roleIds.filter(id => member.roles.cache.has(id));
+
+  if (rolesToRemove.length) {
+    await member.roles.remove(rolesToRemove, 'تحديث رتب التحذيرات');
+  }
+
+  const index = Math.min(count, 3) - 1;
+
+  if (count > 0 && roleIds[index]) {
+    await member.roles.add(roleIds[index], 'تحديث رتب التحذيرات');
+  }
 }
 
 module.exports = {
@@ -136,6 +158,6 @@ module.exports = {
   getTimeoutRequest,
   setTimeoutDuration,
   finishTimeoutRequest,
-  activateWarning
+  activateWarning,
+  syncWarningRoles
 };
-
