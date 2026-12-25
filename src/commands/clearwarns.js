@@ -4,7 +4,12 @@ const {
   PermissionFlagsBits
 } = require('discord.js');
 
-const { clearUserWarnings, getUserWarnings } = require('../systems/warnings');
+const {
+  clearUserWarnings,
+  getUserWarnings,
+  syncWarningRoles
+} = require('../systems/warnings');
+
 const { logAction } = require('../systems/actionLogs');
 
 module.exports = {
@@ -19,12 +24,16 @@ module.exports = {
 
   async execute(interaction) {
     const trusted = (process.env.TRUSTED_ADMIN_IDS || '')
-      .split(',').map(id => id.trim());
+      .split(',')
+      .map(id => id.trim())
+      .filter(Boolean);
 
     const allowed =
       interaction.guild.ownerId === interaction.user.id ||
       trusted.includes(interaction.user.id) ||
-      interaction.memberPermissions.has(PermissionFlagsBits.ModerateMembers);
+      interaction.memberPermissions.has(
+        PermissionFlagsBits.ModerateMembers
+      );
 
     if (!allowed) {
       return interaction.reply({
@@ -34,7 +43,11 @@ module.exports = {
     }
 
     const user = interaction.options.getUser('user');
-    const warnings = getUserWarnings(interaction.guildId, user.id);
+
+    const warnings = getUserWarnings(
+      interaction.guildId,
+      user.id
+    );
 
     if (warnings.length === 0) {
       return interaction.reply({
@@ -43,18 +56,30 @@ module.exports = {
       });
     }
 
-    clearUserWarnings(interaction.guildId, user.id);
+    await interaction.deferReply({ ephemeral: true });
 
-    await interaction.reply({
-      content: `تم مسح جميع تحذيرات ${user}.\nعدد التحذيرات المحذوفة: ${warnings.length}`,
-      ephemeral: true
-    });
+    try {
+      clearUserWarnings(interaction.guildId, user.id);
 
-    await logAction(interaction.guild, {
-      action: 'Clear Warns',
-      actor: interaction.user,
-      target: user,
-      details: `Deleted ${warnings.length} warnings`
-    });
+      await syncWarningRoles(interaction.guild, user.id);
+
+      await interaction.editReply(
+        `تم مسح جميع تحذيرات ${user}.\nعدد التحذيرات المحذوفة: ${warnings.length}`
+      );
+
+      await logAction(interaction.guild, {
+        action: 'Clear Warnings',
+        actor: interaction.user,
+        target: user,
+        details: `Deleted ${warnings.length} warnings`
+      });
+    } catch (error) {
+      console.error('Clear warnings error:', error);
+
+      await interaction.editReply(
+        'تعذر إكمال العملية. تحقق من صلاحيات البوت وسجل Render.'
+      );
+    }
   }
 };
+
