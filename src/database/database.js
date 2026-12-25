@@ -1,3 +1,5 @@
+
+
 const Database = require('better-sqlite3');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -17,7 +19,8 @@ db.exec(`
     user_id TEXT NOT NULL,
     moderator_id TEXT NOT NULL,
     reason TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
   );
 
   CREATE TABLE IF NOT EXISTS afk (
@@ -37,6 +40,28 @@ db.exec(`
     warn2_role_id TEXT,
     warn3_role_id TEXT
   );
+
+  CREATE TABLE IF NOT EXISTS pending_timeouts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    moderator_id TEXT NOT NULL,
+    warning_id INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    duration TEXT,
+    created_at INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending'
+  );
 `);
+
+const warningColumns = db.prepare(
+  'PRAGMA table_info(warnings)'
+).all().map(column => column.name);
+
+if (!warningColumns.includes('status')) {
+  db.exec(
+    "ALTER TABLE warnings ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+  );
+}
 
 module.exports = db;
